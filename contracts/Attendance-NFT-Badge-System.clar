@@ -99,6 +99,19 @@
     }
 )
 
+(define-map student-streaks
+    {
+        class-id: uint,
+        student-id: uint,
+    }
+    {
+        current-streak: uint,
+        longest-streak: uint,
+        last-session-attended: uint,
+        streak-started-at: uint,
+    }
+)
+
 (define-map teachers
     { teacher: principal }
     {
@@ -148,6 +161,14 @@
         (try! (create-badge-type u4 "Early Bird"
             "Awarded for attending first 3 sessions" u3
             "ipfs://early-bird-badge"
+        ))
+        (try! (create-badge-type u5 "Streak Master"
+            "Awarded for 5 consecutive sessions" u5
+            "ipfs://streak-master-badge"
+        ))
+        (try! (create-badge-type u6 "Consistency Champion"
+            "Awarded for 10 consecutive sessions" u10
+            "ipfs://consistency-champion-badge"
         ))
         (ok true)
     )
@@ -274,6 +295,8 @@
             (merge student-info { total-attendance: (+ (get total-attendance student-info) u1) })
         )
 
+        (unwrap-panic (update-attendance-streak class-id student-id session-id))
+
         (ok true)
     )
 )
@@ -328,6 +351,110 @@
         (asserts! (is-eq tx-sender (get wallet student-info)) err-not-authorized)
         (asserts!
             (>= (get sessions-attended attendance-info)
+                (get required-attendance badge-info)
+            )
+            err-insufficient-attendance
+        )
+        (asserts! (is-none existing-badge) err-badge-already-claimed)
+
+        (try! (nft-mint? attendance-badge token-id (get wallet student-info)))
+
+        (map-set student-badges badge-key {
+            claimed: true,
+            token-id: token-id,
+            claimed-at: stacks-block-height,
+        })
+
+        (map-set token-metadata { token-id: token-id } {
+            badge-type: badge-type,
+            student-id: student-id,
+            class-id: class-id,
+            issued-at: stacks-block-height,
+            metadata-uri: metadata-uri,
+        })
+
+        (var-set next-token-id (+ token-id u1))
+        (ok token-id)
+    )
+)
+
+(define-private (update-attendance-streak
+        (class-id uint)
+        (student-id uint)
+        (session-id uint)
+    )
+    (let (
+            (streak-key {
+                class-id: class-id,
+                student-id: student-id,
+            })
+            (current-streak-info (default-to {
+                current-streak: u0,
+                longest-streak: u0,
+                last-session-attended: u0,
+                streak-started-at: u0,
+            }
+                (map-get? student-streaks streak-key)
+            ))
+            (is-consecutive (is-eq session-id
+                (+ (get last-session-attended current-streak-info) u1)
+            ))
+            (new-streak (if (or
+                    (is-eq (get current-streak current-streak-info) u0)
+                    is-consecutive
+                )
+                (+ (get current-streak current-streak-info) u1)
+                u1
+            ))
+            (new-longest (if (> new-streak (get longest-streak current-streak-info))
+                new-streak
+                (get longest-streak current-streak-info)
+            ))
+            (streak-start (if (is-eq new-streak u1)
+                stacks-block-height
+                (get streak-started-at current-streak-info)
+            ))
+        )
+        (map-set student-streaks streak-key {
+            current-streak: new-streak,
+            longest-streak: new-longest,
+            last-session-attended: session-id,
+            streak-started-at: streak-start,
+        })
+        (ok true)
+    )
+)
+
+(define-public (claim-streak-badge
+        (student-id uint)
+        (badge-type uint)
+        (class-id uint)
+    )
+    (let (
+            (student-info (unwrap! (map-get? students { student-id: student-id })
+                err-invalid-student
+            ))
+            (badge-info (unwrap! (map-get? badge-types { badge-type: badge-type })
+                err-invalid-badge-type
+            ))
+            (streak-info (unwrap!
+                (map-get? student-streaks {
+                    class-id: class-id,
+                    student-id: student-id,
+                })
+                err-insufficient-attendance
+            ))
+            (badge-key {
+                student-id: student-id,
+                badge-type: badge-type,
+            })
+            (existing-badge (map-get? student-badges badge-key))
+            (token-id (var-get next-token-id))
+            (metadata-uri (get image-uri badge-info))
+        )
+        (asserts! (is-eq tx-sender (get wallet student-info)) err-not-authorized)
+        (asserts!
+            (>= (get current-streak streak-info)
                 (get required-attendance badge-info)
             )
             err-insufficient-attendance
@@ -410,6 +537,35 @@
             student-id: student-id,
         })
             attendance-info (ok (>= (get sessions-attended attendance-info)
+                (get required-attendance badge-info)
+            ))
+            (ok false)
+        )
+        (ok false)
+    )
+)
+
+(define-read-only (get-student-streak
+        (class-id uint)
+        (student-id uint)
+    )
+    (map-get? student-streaks {
+        class-id: class-id,
+        student-id: student-id,
+    })
+)
+
+(define-read-only (check-streak-badge-eligibility
+        (student-id uint)
+        (badge-type uint)
+        (class-id uint)
+    )
+    (match (map-get? badge-types { badge-type: badge-type })
+        badge-info (match (map-get? student-streaks {
+            class-id: class-id,
+            student-id: student-id,
+        })
+            streak-info (ok (>= (get current-streak streak-info)
                 (get required-attendance badge-info)
             ))
             (ok false)
