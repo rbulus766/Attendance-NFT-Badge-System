@@ -329,17 +329,14 @@
         (ok class-id)
     )
 )
-
-(define-public (mark-attendance
+(define-private (mark-attendance-core
         (class-id uint)
         (student-id uint)
         (session-id uint)
     )
     (let (
             (class-info (unwrap! (map-get? classes { class-id: class-id }) err-invalid-class))
-            (student-info (unwrap! (map-get? students { student-id: student-id })
-                err-invalid-student
-            ))
+            (student-info (unwrap! (map-get? students { student-id: student-id }) err-invalid-student))
             (attendance-key {
                 class-id: class-id,
                 session-id: session-id,
@@ -353,9 +350,7 @@
                 sessions-attended: u0,
                 last-attendance: u0,
                 attendance-record: (list),
-            }
-                (map-get? class-attendance class-attendance-key)
-            ))
+            } (map-get? class-attendance class-attendance-key)))
         )
         (asserts!
             (or (is-eq tx-sender contract-owner) (is-eq tx-sender (get teacher class-info)))
@@ -363,17 +358,13 @@
         )
         (asserts! (get active class-info) err-invalid-class)
         (asserts! (get active student-info) err-invalid-student)
-        (asserts! (is-none (map-get? session-attendance attendance-key))
-            err-already-marked
-        )
+        (asserts! (is-none (map-get? session-attendance attendance-key)) err-already-marked)
 
-        ;; Record session attendance
         (map-set session-attendance attendance-key {
             attended: true,
             timestamp: stacks-block-height,
         })
 
-        ;; Update class attendance record
         (map-set class-attendance class-attendance-key {
             sessions-attended: (+ (get sessions-attended current-attendance) u1),
             last-attendance: stacks-block-height,
@@ -386,18 +377,54 @@
             ),
         })
 
-        ;; Update student total attendance
         (map-set students { student-id: student-id }
             (merge student-info { total-attendance: (+ (get total-attendance student-info) u1) })
         )
 
-        ;; Update attendance streak
         (unwrap-panic (update-attendance-streak class-id student-id session-id))
-        
-        ;; Update leaderboard stats
         (unwrap-panic (update-student-leaderboard-stats (get wallet student-info)))
 
         (ok true)
+    )
+)
+
+(define-private (mark-attendance-batch-fold
+        (student-id uint)
+        (acc (response { class-id: uint, session-id: uint, count: uint } uint))
+    )
+    (match acc
+        state (let (
+                (class-id (get class-id state))
+                (session-id (get session-id state))
+                (count (get count state))
+            )
+            (begin
+                (try! (mark-attendance-core class-id student-id session-id))
+                (ok { class-id: class-id, session-id: session-id, count: (+ count u1) })
+            )
+        )
+        err-code (err err-code)
+    )
+)
+
+(define-public (mark-attendance
+        (class-id uint)
+        (student-id uint)
+        (session-id uint)
+    )
+    (mark-attendance-core class-id student-id session-id)
+)
+
+(define-public (mark-attendance-batch
+        (class-id uint)
+        (session-id uint)
+        (student-ids (list 50 uint))
+    )
+    (let ((result (fold mark-attendance-batch-fold student-ids (ok { class-id: class-id, session-id: session-id, count: u0 }))))
+        (match result
+            state (ok (get count state))
+            err-code (err err-code)
+        )
     )
 )
 
